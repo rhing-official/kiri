@@ -19,7 +19,11 @@
 #include <BleKeyboard.h>
 #include <NimBLEDevice.h>
 
-BleKeyboard bleKeyboard("kiri-kbd", "kiri", 100);
+// iPad の Bluetooth 一覧に出る名前。ESP32 を複数台つなぐ時は、台ごとに変えて書き込む
+// （例: "kiri-kbd-2"）。同じ名前だと、iPad 側で、どの ESP32 か区別できない
+#define KIRI_BLE_NAME "kiri-kbd"
+
+BleKeyboard bleKeyboard(KIRI_BLE_NAME, "kiri", 100);
 
 const unsigned long KEY_HOLD_MS = 60;
 
@@ -67,7 +71,7 @@ void setup() {
   NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
   adv->stop();
   adv->enableScanResponse(true);
-  adv->setName("kiri-kbd");
+  adv->setName(KIRI_BLE_NAME);
   adv->start();
 }
 

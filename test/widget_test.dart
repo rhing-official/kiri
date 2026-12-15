@@ -1,1 +1,196 @@
-void main() {}
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kiri/main.dart';
+
+void main() {
+  late Directory tmp;
+
+  setUp(() {
+    tmp = Directory.systemTemp.createTempSync('kiri_test');
+    Settings.fileOverride = File('${tmp.path}/settings.json');
+  });
+
+  tearDown(() {
+    Settings.fileOverride = null;
+    tmp.deleteSync(recursive: true);
+  });
+
+  test('旧形式の設定は、1つ目のタブとして引き継がれる', () async {
+    Settings.fileOverride!.writeAsStringSync(
+      jsonEncode({
+        'language': 'en',
+        'mode': 'ipad',
+        'repeat': 7,
+        'startDelaySec': 0,
+        'turnDirection': 'right',
+        'afterShotWaitSec': 9,
+        'serialPort': '/dev/ttyUSB3',
+      }),
+    );
+    final s = await Settings.load();
+    expect(s.language, AppLanguage.en);
+    expect(s.tabs, hasLength(1));
+    final t = s.tabs.single;
+    expect(t.mode, CaptureMode.ipad);
+    expect(t.repeat, 7);
+    expect(t.startDelaySec, 0);
+    expect(t.turnDirection, TurnDirection.right);
+    expect(t.afterShotWaitSec, 9);
+    expect(t.serialPort, '/dev/ttyUSB3');
+  });
+
+  test('タブごとの設定が保存され、読み戻せる', () async {
+    final s = Settings();
+    s.tabs = [
+      SessionSettings()..mode = CaptureMode.pc,
+      SessionSettings()
+        ..mode = CaptureMode.ipad
+        ..serialPort = '/dev/ttyUSB1'
+        ..repeat = 3,
+    ];
+    s.currentTab = 1;
+    await s.save();
+    final r = await Settings.load();
+    expect(r.tabs, hasLength(2));
+    expect(r.currentTab, 1);
+    expect(r.tabs[1].serialPort, '/dev/ttyUSB1');
+    expect(r.tabs[1].repeat, 3);
+    expect(r.tabs[0].mode, CaptureMode.pc);
+  });
+
+  test('壊れた設定・不正な値は既定値になる', () async {
+    Settings.fileOverride!.writeAsStringSync(
+      jsonEncode({
+        'tabs': [
+          {'repeat': -4, 'mode': 'nope', 'serialPort': ''},
+          'x',
+        ],
+        'currentTab': 9,
+      }),
+    );
+    final s = await Settings.load();
+    expect(s.tabs, hasLength(1));
+    expect(s.tabs.single.repeat, SessionSettings().repeat);
+    expect(s.tabs.single.mode, CaptureMode.pc);
+    expect(s.currentTab, 0);
+    Settings.fileOverride!.writeAsStringSync('{broken');
+    expect((await Settings.load()).tabs, hasLength(1));
+  });
+
+  group('同時実行の衝突', () {
+    test('PC は、他の PC タブが実行中なら開始できない。モバイルは影響を受けない', () {
+      final hub = SessionHub(Settings());
+      hub.addTab(CaptureMode.pc);
+      hub.addTab(CaptureMode.ipad);
+      final pc1 = hub.controllers[0];
+      final pc2 = hub.controllers[1];
+      final mobile = hub.controllers[2];
+      expect(pc1.blocker, isNull);
+      pc1.running = true;
+      expect(pc2.blocker, EspError.pcBusy);
+      expect(hub.pcBusyFor(pc2), isTrue);
+      expect(hub.pcBusyFor(pc1), isFalse);
+      expect(mobile.blocker, isNull);
+      pc1.running = false;
+      hub.dispose();
+    });
+
+    test('同じシリアルポートは、同時に2つのタブで使えない', () {
+      final hub = SessionHub(Settings());
+      hub.addTab();
+      final a = hub.controllers[0]..s.mode = CaptureMode.ipad;
+      final b = hub.controllers[1];
+      a.s.serialPort = '/dev/ttyUSB0';
+      b.s.serialPort = '/dev/ttyUSB0';
+      a.running = true;
+      expect(b.blocker, EspError.portInUse);
+      b.s.serialPort = '/dev/ttyUSB1';
+      expect(b.blocker, isNull);
+      a.running = false;
+      hub.dispose();
+    });
+
+    test('最後の1枚は閉じられない。閉じると、選択中のタブが範囲内に収まる', () {
+      final hub = SessionHub(Settings());
+      hub.closeTab(0);
+      expect(hub.controllers, hasLength(1));
+      hub.addTab();
+      hub.addTab();
+      expect(hub.current, 2);
+      hub.closeTab(2);
+      expect(hub.current, 1);
+      expect(hub.settings.tabs, hasLength(2));
+      hub.dispose();
+    });
+  });
+
+  testWidgets('トグルの面は、切り替えの時に、次の項目へ滑って動く', (tester) async {
+    var value = 'a';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StatefulBuilder(
+          builder: (context, setState) => Center(
+            child: SlideToggle<String>(
+              segments: const [
+                ToggleSegment('a', Text('Alpha')),
+                ToggleSegment('b', Text('Beta')),
+              ],
+              selected: value,
+              onChanged: (v) => setState(() => value = v),
+            ),
+          ),
+        ),
+      ),
+    );
+    final thumb = find.byKey(const ValueKey('slide-toggle-thumb'));
+    final left0 = tester.getTopLeft(thumb).dx;
+    await tester.tap(find.text('Beta'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 80));
+    final mid = tester.getTopLeft(thumb).dx;
+    await tester.pumpAndSettle();
+    final left1 = tester.getTopLeft(thumb).dx;
+    expect(value, 'b');
+    expect(left1, greaterThan(left0));
+    // 途中の位置が、元と先の間に有る（瞬間移動ではない）
+    expect(mid, greaterThan(left0));
+    expect(mid, lessThan(left1));
+    // 先では、面が右の項目に重なる
+    expect(
+      tester.getRect(thumb).center.dx,
+      closeTo(tester.getRect(find.text('Beta')).center.dx, 1.0),
+    );
+  });
+
+  testWidgets('Ctrl+T でタブが増え、Ctrl+W で閉じる。最後の1枚は閉じない', (tester) async {
+    final settings = Settings();
+    await tester.pumpWidget(KiriApp(settings: settings));
+    await tester.pump();
+    Future<void> ctrl(LogicalKeyboardKey key) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyEvent(key);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+    }
+
+    expect(settings.tabs, hasLength(1));
+    await ctrl(LogicalKeyboardKey.keyT);
+    expect(settings.tabs, hasLength(2));
+    expect(settings.currentTab, 1);
+    // 数値の入力欄にフォーカスがあっても効く
+    await tester.tap(find.byType(TextField).first);
+    await tester.pump();
+    await ctrl(LogicalKeyboardKey.keyT);
+    expect(settings.tabs, hasLength(3));
+    await ctrl(LogicalKeyboardKey.keyW);
+    expect(settings.tabs, hasLength(2));
+    await ctrl(LogicalKeyboardKey.keyW);
+    expect(settings.tabs, hasLength(1));
+    await ctrl(LogicalKeyboardKey.keyW);
+    expect(settings.tabs, hasLength(1));
+  });
+}
