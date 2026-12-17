@@ -193,4 +193,200 @@ void main() {
     await ctrl(LogicalKeyboardKey.keyW);
     expect(settings.tabs, hasLength(1));
   });
+
+  testWidgets('Ctrl+Tab で右隣、Ctrl+Shift+Tab で左隣のタブへ移る。端では反対側へ戻る', (
+    tester,
+  ) async {
+    final settings = Settings()
+      ..tabs = [SessionSettings(), SessionSettings(), SessionSettings()]
+      ..currentTab = 0;
+    await tester.pumpWidget(KiriApp(settings: settings));
+    await tester.pump();
+    Future<void> press({required bool shift}) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pump();
+    }
+
+    await press(shift: false);
+    expect(settings.currentTab, 1);
+    await press(shift: false);
+    expect(settings.currentTab, 2);
+    await press(shift: false);
+    expect(settings.currentTab, 0, reason: '右端から左端へ戻る');
+    await press(shift: true);
+    expect(settings.currentTab, 2, reason: '左端から右端へ戻る');
+    await press(shift: true);
+    expect(settings.currentTab, 1);
+    // 数値の入力欄にフォーカスがあっても効く（Tab の標準の動き＝次の入力欄へ移る、には取られない）
+    await tester.tap(find.byType(TextField).first);
+    await tester.pump();
+    await press(shift: false);
+    expect(settings.currentTab, 2);
+  });
+
+  testWidgets('タブが1つのときの Ctrl+Tab は、何も起きない', (tester) async {
+    final settings = Settings();
+    await tester.pumpWidget(KiriApp(settings: settings));
+    await tester.pump();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pump();
+    expect(settings.currentTab, 0);
+    expect(settings.tabs, hasLength(1));
+  });
+
+  testWidgets('Tab でモードが入れ替わり、← で左送り、→ で右送りになる', (tester) async {
+    final settings = Settings();
+    await tester.pumpWidget(KiriApp(settings: settings));
+    await tester.pump();
+    Future<void> key(LogicalKeyboardKey k) async {
+      await tester.sendKeyEvent(k);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+
+    final s = settings.tabs[0];
+    expect(s.mode, CaptureMode.pc);
+    await key(LogicalKeyboardKey.tab);
+    expect(s.mode, CaptureMode.ipad);
+    await key(LogicalKeyboardKey.tab);
+    expect(s.mode, CaptureMode.pc);
+
+    expect(s.turnDirection, TurnDirection.left);
+    await key(LogicalKeyboardKey.arrowRight);
+    expect(s.turnDirection, TurnDirection.right);
+    await key(LogicalKeyboardKey.arrowRight);
+    expect(s.turnDirection, TurnDirection.right, reason: '同じ方向は、そのまま');
+    await key(LogicalKeyboardKey.arrowLeft);
+    expect(s.turnDirection, TurnDirection.left);
+  });
+
+  testWidgets('数値の入力欄にフォーカスがある間、← → は文字カーソルの移動に使われ、送り方向は変わらない', (tester) async {
+    final settings = Settings();
+    await tester.pumpWidget(KiriApp(settings: settings));
+    await tester.pump();
+    await tester.tap(find.byType(TextField).first);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    expect(settings.tabs[0].turnDirection, TurnDirection.left);
+  });
+
+  test('実行中のタブは、Tab・← → でも、モードと送り方向が変わらない', () {
+    final hub = SessionHub(Settings());
+    final c = hub.controllers[0];
+    c.running = true;
+    hub.toggleMode();
+    hub.setTurnDirection(TurnDirection.right);
+    expect(c.s.mode, CaptureMode.pc);
+    expect(c.s.turnDirection, TurnDirection.left);
+    c.running = false;
+    hub.toggleMode();
+    expect(c.s.mode, CaptureMode.ipad);
+    hub.dispose();
+  });
+
+  test('Tab・← → は、今選んでいるタブだけを変える', () {
+    final hub = SessionHub(Settings());
+    hub.addTab(CaptureMode.pc);
+    hub.select(0);
+    hub.toggleMode();
+    expect(hub.controllers[0].s.mode, CaptureMode.ipad);
+    expect(hub.controllers[1].s.mode, CaptureMode.pc);
+    hub.dispose();
+  });
+
+  testWidgets('Space で開始する（開始ボタンと同じ）。入力欄の編集中は、無視する', (tester) async {
+    tester.view.physicalSize = const Size(900, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    // 存在しないポートへの開始は、接続待ちで続く。開始したかどうかを、ボタンの「停止」で見分ける
+    Settings make() => Settings()
+      ..language = AppLanguage.ja
+      ..tabs = [
+        SessionSettings()
+          ..mode = CaptureMode.ipad
+          ..serialPort = '/nonexistent/ttyUSB9'
+          ..startDelaySec = 0,
+      ];
+
+    final a = make();
+    await tester.pumpWidget(KiriApp(settings: a));
+    await tester.pump();
+    expect(find.text('停止'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+    expect(find.text('停止'), findsOneWidget);
+    // もう一度 Space で、停止する。外部プロセス（stty）の終わりを、実時間と仮の時間の両方で進めて待つ
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    for (var k = 0; k < 10; k++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.pump(const Duration(milliseconds: 500));
+    }
+    expect(find.text('停止'), findsNothing);
+
+    // 入力欄にフォーカスがある間は、開始しない
+    await tester.pumpWidget(const SizedBox());
+    final b = make();
+    await tester.pumpWidget(KiriApp(settings: b));
+    await tester.pump();
+    await tester.tap(find.byType(TextField).first);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+    expect(find.text('停止'), findsNothing);
+  });
+
+  test('toggleRun は、開始ボタンと同じ。別の PC タブが実行中の PC タブは、開始しない', () {
+    final hub = SessionHub(Settings());
+    hub.addTab(CaptureMode.pc);
+    final pc1 = hub.controllers[0]; // PC
+    final pc2 = hub.controllers[1]; // PC
+    pc1.running = true;
+    hub.select(1);
+    hub.toggleRun();
+    expect(pc2.running, isFalse);
+    expect(pc2.error, isNull, reason: '開始自体を、しない');
+    hub.select(0);
+    hub.toggleRun(); // 実行中なら、停止
+    expect(pc1.cancelRequested, isTrue);
+    pc1.running = false;
+    hub.dispose();
+  });
+
+  testWidgets('シリアルポートのプルダウン: 枠付きで、選択肢を出し、選ぶと設定が変わる。未接続の値には印が付く', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(900, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final settings = Settings()
+      ..language = AppLanguage.ja
+      ..tabs = [
+        SessionSettings()
+          ..mode = CaptureMode.ipad
+          ..serialPort = '/dev/ttyUSB9',
+      ];
+    await tester.pumpWidget(KiriApp(settings: settings));
+    await tester.pump();
+    await tester.runAsync(
+      () => Future.delayed(const Duration(milliseconds: 200)),
+    );
+    await tester.pump();
+    expect(find.byIcon(Icons.usb), findsOneWidget);
+    // 接続されていない、保存済みの値には、「未接続」が付く
+    expect(find.text('未接続'), findsWidgets);
+    await tester.tap(find.byType(MenuAnchor));
+    await tester.pumpAndSettle();
+    // 開いた一覧で、選択中の行にだけ、チェックが出る。他の行は、同じ幅の空きを確保する
+    expect(find.byIcon(Icons.check), findsOneWidget);
+    expect(tester.takeException(), isNull, reason: '一覧の行が溢れない');
+  });
 }

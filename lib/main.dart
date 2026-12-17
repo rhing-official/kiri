@@ -129,6 +129,7 @@ class Strings {
   String get turnLeft => _en ? 'Turn left' : '左送り';
   String get turnRight => _en ? 'Turn right' : '右送り';
   String get serialPort => _en ? 'Serial port' : 'シリアルポート';
+  String get portMissing => _en ? 'Not connected' : '未接続';
   String get addTab => _en ? 'Add tab' : 'タブを追加';
   String get pcBusyNote => _en
       ? 'Another Computer tab is running. Only one can run at a time'
@@ -612,6 +613,42 @@ class SessionHub extends ChangeNotifier {
     update(() => settings.currentTab = index);
   }
 
+  /// 開始・停止。画面の開始ボタンと同じ動き（実行中なら停止、そうでなければ開始）。
+  /// 別の PC タブが実行中の PC タブは、ボタンが押せないのと同じく、開始しない
+  void toggleRun() {
+    final c = controllers[current];
+    if (c.running) {
+      c.stop();
+    } else if (!(c.s.mode == CaptureMode.pc && pcBusyFor(c))) {
+      c.start();
+    }
+  }
+
+  /// 今のタブの、コンピューター／モバイルを入れ替える。実行中は、画面のトグルと同じく、変えない
+  void toggleMode() {
+    final c = controllers[current];
+    if (c.running) return;
+    update(
+      () => c.s.mode = c.s.mode == CaptureMode.pc
+          ? CaptureMode.ipad
+          : CaptureMode.pc,
+    );
+  }
+
+  /// 今のタブの、送り方向を選ぶ。実行中は、画面のトグルと同じく、変えない
+  void setTurnDirection(TurnDirection d) {
+    final c = controllers[current];
+    if (c.running || c.s.turnDirection == d) return;
+    update(() => c.s.turnDirection = d);
+  }
+
+  /// 右隣のタブへ。右端からは、左端へ戻る（dolce の nextTab と同じ）
+  void nextTab() => select((current + 1) % controllers.length);
+
+  /// 左隣のタブへ。左端からは、右端へ戻る
+  void previousTab() =>
+      select((current - 1 + controllers.length) % controllers.length);
+
   void addTab([CaptureMode mode = CaptureMode.ipad]) {
     final s = SessionSettings()..mode = mode;
     update(() {
@@ -717,13 +754,21 @@ class _KiriAppState extends State<KiriApp> {
 // ─────────────────────────────────────────
 const double _kVerticalTabWidth = 176;
 
+/// 文字を編集する欄（数値の入力欄）にフォーカスがあるか
+bool _isEditingText() {
+  final ctx = FocusManager.instance.primaryFocus?.context;
+  return ctx != null &&
+      ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+}
+
 class KiriShell extends StatelessWidget {
   final SessionHub hub;
   const KiriShell({super.key, required this.hub});
 
   @override
   Widget build(BuildContext context) {
-    // Ctrl+T でタブを追加、Ctrl+W で今のタブを閉じる。ボタン（タブを追加・×）と同じ
+    // Ctrl+T でタブを追加、Ctrl+W で今のタブを閉じる、Ctrl+Tab・Ctrl+Shift+Tab で隣のタブへ移る、
+    // Tab でモードを入れ替え、← → で送り方向を選ぶ。ボタン（タブを追加・×）と同じ
     // SessionHub の addTab / closeTab を呼ぶので、動きは一致する（最後の1枚が閉じないことも同じ）。
     // 数値の入力欄にフォーカスがあっても、この2つは入力欄が使わないので、ここまで届く
     return CallbackShortcuts(
@@ -732,6 +777,29 @@ class KiriShell extends StatelessWidget {
             hub.addTab,
         const SingleActivator(LogicalKeyboardKey.keyW, control: true): () =>
             hub.closeTab(hub.current),
+        // Tab でコンピューター／モバイルを入れ替え、← で左送り、→ で右送り。
+        // 数値の入力欄にフォーカスがある間、← → は、文字カーソルの移動に使う。カーソルが端にあると、
+        // 入力欄は、その押下を使わずに、ここまで届くので、_isEditingText() で見分けて、無視する。
+        // Tab は、入力欄でも、モードの入れ替えに使う（標準の、次の入力欄へ移る動きは、使えなくなる）
+        const SingleActivator(LogicalKeyboardKey.tab): hub.toggleMode,
+        // Space で、開始ボタンと同じ操作（開始・停止）。文字の入力欄の編集中は、無視する
+        const SingleActivator(LogicalKeyboardKey.space): () {
+          if (!_isEditingText()) hub.toggleRun();
+        },
+        const SingleActivator(LogicalKeyboardKey.arrowLeft): () {
+          if (!_isEditingText()) hub.setTurnDirection(TurnDirection.left);
+        },
+        const SingleActivator(LogicalKeyboardKey.arrowRight): () {
+          if (!_isEditingText()) hub.setTurnDirection(TurnDirection.right);
+        },
+        // Ctrl+Tab で右隣、Ctrl+Shift+Tab で左隣のタブへ。dolce と同じキー
+        const SingleActivator(LogicalKeyboardKey.tab, control: true):
+            hub.nextTab,
+        const SingleActivator(
+          LogicalKeyboardKey.tab,
+          control: true,
+          shift: true,
+        ): hub.previousTab,
       },
       child: Focus(
         autofocus: true,
@@ -1152,6 +1220,7 @@ class _SessionView extends StatelessWidget {
                           const SizedBox(height: 8),
                           _PortPicker(
                             label: t.serialPort,
+                            missingLabel: t.portMissing,
                             bleedKey: t.language,
                             value: _s.serialPort,
                             enabled: !running,
@@ -1687,12 +1756,14 @@ Future<List<String>> listSerialPorts() async {
 
 class _PortPicker extends StatefulWidget {
   final String label;
+  final String missingLabel;
   final Object? bleedKey;
   final String value;
   final bool enabled;
   final ValueChanged<String> onChanged;
   const _PortPicker({
     required this.label,
+    required this.missingLabel,
     required this.bleedKey,
     required this.value,
     required this.enabled,
@@ -1705,6 +1776,12 @@ class _PortPicker extends StatefulWidget {
 
 class _PortPickerState extends State<_PortPicker> {
   List<String> _ports = [];
+  final _fieldKey = GlobalKey();
+  final _menu = MenuController();
+  // 開いた一覧の幅と位置。開く時に、枠と押した場所を画面上の座標で測って決める。
+  // 窓が低いと、設定の部分が縮小されるので、枠の寸法をそのまま使うと、一覧とずれる
+  double _menuWidth = 200;
+  Offset _menuOffset = const Offset(-36, 6);
 
   @override
   void initState() {
@@ -1717,6 +1794,44 @@ class _PortPickerState extends State<_PortPicker> {
     if (mounted) setState(() => _ports = ports);
   }
 
+  // ポート名の行。いま接続されていないポート（保存済みの値だけが残っている）には、薄く「未接続」を添える
+  Widget _portRow(
+    String port, {
+    bool selected = false,
+    bool check = false,
+    bool expand = false,
+  }) {
+    final missing = !_ports.contains(port);
+    return Row(
+      mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+      children: [
+        Text(
+          port,
+          style: TextStyle(
+            fontSize: 14,
+            color: selected || check ? Colors.white : Colors.white70,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+        if (missing) ...[
+          const SizedBox(width: 8),
+          Text(
+            widget.missingLabel,
+            style: const TextStyle(fontSize: 12, color: Color(0xFFB88A5A)),
+          ),
+        ],
+        // 選択中の印は、場所だけ、全ての行で確保する。印の分だけ、一覧の行が、ボタンより広くなって溢れるのを防ぐ
+        expand ? const Spacer() : const SizedBox(width: 12),
+        check
+            ? const Icon(Icons.check, size: 16, color: Color(0xFF8FBF8F))
+            : const SizedBox(width: 16),
+      ],
+    );
+  }
+
+  // 見た目は、トグル（SlideToggle）に揃える。高さ 40、枠 0xFF3A3A3A、角丸 8。
+  // 以前は、下線だけの標準のプルダウンで、他の部品と見た目が合わなかった。
+  // 左に USB のアイコン、右に再検出のボタンを、同じ枠の中に置く
   @override
   Widget build(BuildContext context) {
     // 保存済みの値が、いま接続されていなくても選択肢に残す
@@ -1732,29 +1847,152 @@ class _PortPickerState extends State<_PortPicker> {
             style: const TextStyle(color: Colors.white54),
           ),
           const SizedBox(width: 12),
-          DropdownButton<String>(
-            value: widget.value,
-            dropdownColor: const Color(0xFF2A2A2A),
-            style: Theme.of(
-              context,
-            ).textTheme.titleMedium?.copyWith(color: Colors.white70),
-            underline: Container(height: 1, color: Colors.white24),
-            items: [
-              for (final port in items)
-                DropdownMenuItem(value: port, child: Text(port)),
-            ],
-            onChanged: widget.enabled
-                ? (v) {
-                    if (v != null) widget.onChanged(v);
-                  }
-                : null,
-          ),
-          IconButton(
-            iconSize: 18,
-            color: Colors.white54,
-            style: _noHoverStyle,
-            onPressed: widget.enabled ? _refresh : null,
-            icon: const Icon(Icons.refresh),
+          Container(
+            key: _fieldKey,
+            height: 40,
+            padding: const EdgeInsets.only(left: 12),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: const Color(0xFF3A3A3A)),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.usb, size: 16, color: Colors.white38),
+                const SizedBox(width: 8),
+                // 一覧は、標準のプルダウンではなく MenuAnchor で出す。標準のプルダウンは、
+                // 枠も影も付けられず、ボタンの上に重なって開くため、枠と揃った見た目に出来なかった。
+                // 枠の真下に、枠と同じ幅・同じ縁・同じ角丸で開く
+                MenuAnchor(
+                  controller: _menu,
+                  alignmentOffset: _menuOffset,
+                  style: MenuStyle(
+                    backgroundColor: const WidgetStatePropertyAll(
+                      Color(0xFF262626),
+                    ),
+                    surfaceTintColor: const WidgetStatePropertyAll(
+                      Colors.transparent,
+                    ),
+                    // ダークでは影が見えにくいので、浮かせるのは、縁で行う
+                    elevation: const WidgetStatePropertyAll(0),
+                    side: const WidgetStatePropertyAll(
+                      BorderSide(color: Color(0xFF3A3A3A)),
+                    ),
+                    shape: WidgetStatePropertyAll(
+                      RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                    padding: const WidgetStatePropertyAll(
+                      EdgeInsets.symmetric(vertical: 4),
+                    ),
+                    minimumSize: WidgetStatePropertyAll(Size(_menuWidth, 0)),
+                    maximumSize: WidgetStatePropertyAll(
+                      Size(_menuWidth, double.infinity),
+                    ),
+                  ),
+                  menuChildren: [
+                    for (final port in items)
+                      MenuItemButton(
+                        onPressed: () => widget.onChanged(port),
+                        style: ButtonStyle(
+                          minimumSize: const WidgetStatePropertyAll(
+                            Size.fromHeight(40),
+                          ),
+                          padding: const WidgetStatePropertyAll(
+                            EdgeInsets.symmetric(horizontal: 12),
+                          ),
+                          // 選択中の行は、薄い面で示す。ホバーと押下の重ね色は出さない
+                          backgroundColor: WidgetStatePropertyAll(
+                            port == widget.value
+                                ? const Color(0xFF303030)
+                                : Colors.transparent,
+                          ),
+                          overlayColor: const WidgetStatePropertyAll(
+                            Colors.transparent,
+                          ),
+                          shape: WidgetStatePropertyAll(
+                            RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                          ),
+                        ),
+                        // MenuStyle の最小幅は、この版では一覧の幅に効かなかったので、中身の幅で、枠の幅に揃える
+                        child: SizedBox(
+                          width: _menuWidth - 24,
+                          child: _portRow(
+                            port,
+                            check: port == widget.value,
+                            expand: true,
+                          ),
+                        ),
+                      ),
+                  ],
+                  builder: (context, controller, _) => GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: !widget.enabled
+                        ? null
+                        : () {
+                            if (controller.isOpen) {
+                              controller.close();
+                              return;
+                            }
+                            final field =
+                                _fieldKey.currentContext?.findRenderObject()
+                                    as RenderBox?;
+                            final anchor =
+                                context.findRenderObject() as RenderBox?;
+                            if (field != null && anchor != null) {
+                              final f = MatrixUtils.transformRect(
+                                field.getTransformTo(null),
+                                Offset.zero & field.size,
+                              );
+                              final a = MatrixUtils.transformRect(
+                                anchor.getTransformTo(null),
+                                Offset.zero & anchor.size,
+                              );
+                              setState(() {
+                                _menuWidth = f.width;
+                                _menuOffset = Offset(
+                                  f.left - a.left,
+                                  f.bottom - a.bottom + 6,
+                                );
+                              });
+                            }
+                            controller.open();
+                          },
+                    child: SizedBox(
+                      height: 38,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          _portRow(widget.value, selected: true),
+                          const SizedBox(width: 8),
+                          // 開閉の向きは、すぐに切り替える。暗黙のアニメーションは、OS の設定で一瞬になるため使わない
+                          RotatedBox(
+                            quarterTurns: controller.isOpen ? 2 : 0,
+                            child: const Icon(
+                              Icons.expand_more,
+                              size: 18,
+                              color: Colors.white54,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 4),
+                Container(width: 1, height: 20, color: const Color(0xFF3A3A3A)),
+                IconButton(
+                  iconSize: 18,
+                  color: Colors.white54,
+                  style: _noHoverStyle,
+                  onPressed: widget.enabled ? _refresh : null,
+                  icon: const Icon(Icons.refresh),
+                ),
+              ],
+            ),
           ),
         ],
       ),

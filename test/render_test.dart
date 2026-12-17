@@ -136,7 +136,7 @@ void main() {
       expect(find.text('モバイル 1'), findsWidgets);
       expect(find.text('モバイル 2'), findsWidgets);
       expect(find.text('コンピューター'), findsWidgets);
-      expect(find.byType(DropdownButton<String>), findsOneWidget);
+      expect(find.byType(MenuAnchor), findsOneWidget);
       // トグルの選択中に、チェックアイコンは付けない（滑る面が選択を示す）
       expect(find.byIcon(Icons.check), findsNothing);
       // 上部バーのアイコンは、窓の右端に寄っている。閉じるボタン（幅48、アイコンは中央）の
@@ -153,4 +153,35 @@ void main() {
       Settings.fileOverride = null;
     });
   }
+
+  testWidgets('ポートの一覧を開いた画面を描く', (tester) async {
+    if (hasFont) await tester.runAsync(loadFont);
+    addTearDown(tester.view.reset);
+    Settings.fileOverride = File('/tmp/kiri_render/settings.json');
+    final settings = Settings()
+      ..language = AppLanguage.ja
+      ..tabs = [SessionSettings()..mode = CaptureMode.ipad];
+    final hub = SessionHub(settings);
+    final key = GlobalKey();
+    await pump(tester, hub, key, const Size(520, 1000));
+    await tester.tap(find.byType(MenuAnchor));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    // 開いた一覧は、枠と、左端も幅も一致する（窓が低く、設定の部分が縮小されていても）
+    final field = tester.getRect(
+      find
+          .ancestor(
+            of: find.byIcon(Icons.usb),
+            matching: find.byType(Container),
+          )
+          .first,
+    );
+    final item = tester.getRect(find.byType(MenuItemButton));
+    expect(item.left, closeTo(field.left, 1));
+    expect(item.width, closeTo(field.width, 1));
+    await _snap(tester, key, 'port_open');
+    expect(tester.takeException(), isNull, reason: '一覧の行が溢れない');
+    Settings.fileOverride = null;
+  });
 }
