@@ -58,6 +58,14 @@ sed -i '0,/#include/s//#include <functional>\n#include/' "$LIBDIR/ESP32-NimBLE-K
 head -4 "$LIBDIR/ESP32-NimBLE-Keyboard/src/BleKeyboard.h"       # 3行目付近に #include <functional> が入っていれば成功
 ```
 
+画面の端をタップする機能（`tapleft` / `tapright`）には、BLE マウスの送信が要ります。このライブラリには無いので、同じフォルダの `ble-mouse.patch` を当てます。**一度だけ** 実行します。リポジトリのフォルダで、次のように実行してください。
+
+```bash
+patch -p1 -d "$LIBDIR/ESP32-NimBLE-Keyboard" < tools/esp32_keyboard/ble-mouse.patch
+```
+
+当てた後に iPad とペアリング済みの場合は、iPad の設定、Bluetooth で `kiri-kbd` の登録を解除して、ペアリングし直してください。iPad は、接続した時の HID の情報を覚えているので、マウスが増えたことに気付けません。
+
 ## 3. 書き込み
 
 USB で ESP32 を PC につなぎ、ポートを確認します。
@@ -100,6 +108,14 @@ arduino-cli upload -p /dev/ttyUSB0 --fqbn esp32:esp32:esp32 tools/esp32_keyboard
 - 撮った画像は、PC ではなく **iPad の写真アプリ**に保存されます。
 - シリアルポートは、モバイルのタブの「シリアルポート」から選びます。一覧に出ないときは、再読み込みのボタンを押します。
 
+### BookWalker など、矢印キーが効かないアプリ
+
+BookWalker は、矢印キー・PageDown・Space のどれも受け付けず、ページがめくれません。そのときは、タブの「ページ送りの方法」を「端をタップ」にします。左送りは画面の左端、右送りは右端を、ESP32 がマウスでクリックします。
+
+- マウスは相対的な移動しか送れないので、端の向きへ大きく動かして、ポインターを端に張り付かせてからクリックします。
+- iPad の画面に、ポインターが出ます。
+- iPad のモードや、アプリによっては、効かないことがあります。DMM ブックスと Kindle は、矢印キーで動くので、「矢印キー」のままで構いません。
+
 ## 6. ESP32 を複数台つなぐ（タブで同時に撮影する）
 
 kiri の左側のタブ帯で「タブを追加」を押すと、タブごとに ESP32 と iPad の組を割り当てて、同時に撮影できます。
@@ -107,6 +123,23 @@ kiri の左側のタブ帯で「タブを追加」を押すと、タブごとに
 1. 2台目以降の `esp32_keyboard.ino` は、冒頭の `KIRI_BLE_NAME` を台ごとに変えて書き込みます（例: `kiri-kbd-2`）。同じ名前のままだと、iPad の Bluetooth 一覧で区別できません。
 2. 台ごとに、対応する iPad とペアリングします（手順 4）。
 3. kiri の各モバイルのタブで、その ESP32 のシリアルポートを選びます。同じポートを2つのタブで同時には使えません。
+
+## ESP32 のフラッシュ全体をバックアップする
+
+ペアリング済みの状態を、そのまま残しておきたい時に使います。書き込み済みのプログラムと Bluetooth のペアリング情報が丸ごと入るので、**このファイルは公開しない**でください。リポジトリには含めず、非公開の場所に保管します。`.gitignore` で `*.bin` を除外しています。
+
+kiri を終了してから、次を実行します。`esptool` は、ボード定義と一緒に入ります。
+
+```bash
+~/.arduino15/packages/esp32/tools/esptool_py/5.3.1/esptool --port /dev/ttyUSB0 --baud 460800 read-flash 0 0x400000 esp32-kiri-full-4MB.bin
+sha256sum esp32-kiri-full-4MB.bin > SHA256SUMS
+```
+
+戻す時は、次を実行します。基板の中身が上書きされます。
+
+```bash
+sha256sum -c SHA256SUMS && ~/.arduino15/packages/esp32/tools/esptool_py/5.3.1/esptool --port /dev/ttyUSB0 --baud 460800 write-flash 0 esp32-kiri-full-4MB.bin
+```
 
 ## 困ったとき
 
@@ -125,6 +158,7 @@ ESP32 は、115200bps のシリアルで、1行1コマンドを受け付けま�
 | 命令 | 動作 |
 |---|---|
 | `right` / `left` | 矢印キー（ページ送り） |
+| `tapleft` / `tapright` | 画面の左端 / 右端をタップ（BLE マウス）。矢印キーが効かない BookWalker 用 |
 | `shot` | Cmd+Shift+3（iPad のスクリーンショット） |
 | `esc` | Esc キー |
 | `release` | 全キーを離す |

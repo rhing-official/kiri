@@ -91,6 +91,10 @@ enum CaptureMode { pc, ipad }
 
 enum TurnDirection { left, right }
 
+// モバイルのページ送りの方法。key は矢印キー、tap は画面の端のタップ。
+// BookWalker は矢印キーも PageDown も Space も受け付けず、端のタップだけでめくれる
+enum TurnMethod { key, tap }
+
 enum AppLanguage { ja, en }
 
 // ESP32 通信のエラー種別（表示文言は Strings 側で言語ごとに決める）
@@ -126,6 +130,8 @@ class Strings {
   String get afterShotNote => _en
       ? 'The device ignores page turns unless you wait 7+ seconds after a shot'
       : 'モバイル端末は撮影後 7 秒以上空けないとページ送りが効きません';
+  String get turnByKey => _en ? 'Arrow key' : '矢印キー';
+  String get turnByTap => _en ? 'Tap edge' : '端をタップ';
   String get turnLeft => _en ? 'Turn left' : '左送り';
   String get turnRight => _en ? 'Turn right' : '右送り';
   String get serialPort => _en ? 'Serial port' : 'シリアルポート';
@@ -178,6 +184,7 @@ class SessionSettings {
   int repeat = 100;
   int startDelaySec = 3;
   TurnDirection turnDirection = TurnDirection.left; // 日本の書籍は左送りで進む
+  TurnMethod turnMethod = TurnMethod.key;
   int afterShotWaitSec = 8; // iPadは撮影後7秒以上空けないとキーが効かない
   String serialPort = '/dev/ttyUSB0';
 
@@ -190,6 +197,8 @@ class SessionSettings {
     s.turnDirection =
         TurnDirection.values.asNameMap()[json['turnDirection']] ??
         s.turnDirection;
+    s.turnMethod =
+        TurnMethod.values.asNameMap()[json['turnMethod']] ?? s.turnMethod;
     int? positive(String key, int min) {
       final v = json[key];
       return v is num && v >= min ? v.toInt() : null;
@@ -208,6 +217,7 @@ class SessionSettings {
     'repeat': repeat,
     'startDelaySec': startDelaySec,
     'turnDirection': turnDirection.name,
+    'turnMethod': turnMethod.name,
     'afterShotWaitSec': afterShotWaitSec,
     'serialPort': serialPort,
   };
@@ -341,7 +351,7 @@ Future<void> runCaptureSequence({
 
 // ─────────────────────────────────────────
 //  ESP32（BLEキーボード）とのシリアル通信
-//  命令: status / right / left / shot / release / esc（1行1コマンド）
+//  命令: status / right / left / tapleft / tapright / shot / release / esc（1行1コマンド）
 //  返答: ok / error: ... / connected / disconnected（1行）
 // ─────────────────────────────────────────
 class EspSerial {
@@ -445,6 +455,7 @@ Future<void> runIpadSequence({
   required EspSerial esp,
   required int repeat,
   required TurnDirection turn,
+  TurnMethod turnMethod = TurnMethod.key,
   required int afterShotWaitSec,
   int startDelaySec = 0,
   required bool Function() isCancelled,
@@ -472,7 +483,7 @@ Future<void> runIpadSequence({
       return;
     }
 
-    await esp.send(turn.name);
+    await esp.send(turnMethod == TurnMethod.tap ? 'tap${turn.name}' : turn.name);
     if (!await _sleepCancellable(
       const Duration(milliseconds: _ipadAfterTurnMs),
       isCancelled,
@@ -545,6 +556,7 @@ class SessionController extends ChangeNotifier {
           esp: _esp!,
           repeat: s.repeat,
           turn: s.turnDirection,
+          turnMethod: s.turnMethod,
           afterShotWaitSec: s.afterShotWaitSec,
           startDelaySec: s.startDelaySec,
           isCancelled: () => cancelRequested,
@@ -1225,6 +1237,32 @@ class _SessionView extends StatelessWidget {
                             value: _s.serialPort,
                             enabled: !running,
                             onChanged: (v) => _update(() => _s.serialPort = v),
+                          ),
+                          const SizedBox(height: 8),
+                          // ページ送りの方法。キーが効かないアプリは、端のタップにする
+                          SlideToggle<TurnMethod>(
+                            segments: [
+                              ToggleSegment(
+                                TurnMethod.key,
+                                BleedText(
+                                  t.turnByKey,
+                                  bleedKey: t.language,
+                                  align: Alignment.center,
+                                ),
+                              ),
+                              ToggleSegment(
+                                TurnMethod.tap,
+                                BleedText(
+                                  t.turnByTap,
+                                  bleedKey: t.language,
+                                  align: Alignment.center,
+                                ),
+                              ),
+                            ],
+                            selected: _s.turnMethod,
+                            onChanged: running
+                                ? null
+                                : (v) => _update(() => _s.turnMethod = v),
                           ),
                         ],
                       ),

@@ -19,6 +19,18 @@ void main() {
     tmp.deleteSync(recursive: true);
   });
 
+  test('ページ送りの方法は保存され、無い・不正な値は、キーのままになる', () {
+    expect(SessionSettings().turnMethod, TurnMethod.key);
+    final tap = SessionSettings.fromJson({'turnMethod': 'tap'});
+    expect(tap.turnMethod, TurnMethod.tap);
+    expect(SessionSettings.fromJson(tap.toJson()).turnMethod, TurnMethod.tap);
+    expect(SessionSettings.fromJson({}).turnMethod, TurnMethod.key);
+    expect(
+      SessionSettings.fromJson({'turnMethod': 'bogus'}).turnMethod,
+      TurnMethod.key,
+    );
+  });
+
   test('旧形式の設定は、1つ目のタブとして引き継がれる', () async {
     Settings.fileOverride!.writeAsStringSync(
       jsonEncode({

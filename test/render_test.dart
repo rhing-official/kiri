@@ -22,6 +22,22 @@ Future<List<int>> _pixels(WidgetTester tester, GlobalKey key) async {
   return bytes;
 }
 
+// 2つの画像で、画素が違う範囲（左・上・右・下）。失敗の原因の場所を示す
+String _diffBox(List<int> a, List<int> b, int width) {
+  var l = 1 << 30, t = 1 << 30, r = -1, d = -1, n = 0;
+  for (var i = 0; i < a.length && i < b.length; i += 4) {
+    if (a[i] != b[i] || a[i + 1] != b[i + 1] || a[i + 2] != b[i + 2]) {
+      final px = (i ~/ 4) % width, py = (i ~/ 4) ~/ width;
+      if (px < l) l = px;
+      if (px > r) r = px;
+      if (py < t) t = py;
+      if (py > d) d = py;
+      n++;
+    }
+  }
+  return 'diff=$n px, box=($l,$t)-($r,$d)';
+}
+
 Future<void> _snap(WidgetTester tester, GlobalKey key, String name) async {
   await tester.runAsync(() async {
     final boundary =
@@ -83,6 +99,15 @@ void main() {
     final hub = SessionHub(settings);
     final key = GlobalKey();
     await pump(tester, hub, key, const Size(520, 640));
+    // ポート一覧の読み込みは、実時間の非同期。基準を撮った後に終わると、行の見た目が変わり、
+    // ホバーの影響と区別できなくなる。先に、実時間で待って、読み込みを終わらせる
+    // 一覧の列挙は、実時間の入出力と、偽の時間の側のマイクロタスクを、数回行き来するので、繰り返す
+    for (var i = 0; i < 10; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+    }
     final base = await _pixels(tester, key);
 
     final targets = <String, Finder>{
@@ -109,7 +134,11 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byType(Tooltip), findsNothing, reason: '${e.key}: 吹き出し');
       final now = await _pixels(tester, key);
-      expect(now, base, reason: '${e.key}: ホバーで見た目が変わった');
+      expect(
+        now,
+        base,
+        reason: '${e.key}: ホバーで見た目が変わった ${_diffBox(base, now, 520)}',
+      );
     }
     expect(tester.takeException(), isNull);
     Settings.fileOverride = null;

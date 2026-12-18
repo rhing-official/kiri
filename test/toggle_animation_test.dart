@@ -25,7 +25,9 @@ void main() {
     final thumbs = find.byKey(const ValueKey('slide-toggle-thumb'));
     expect(thumbs, findsNWidgets(3));
     for (final i in [1, 2, 0]) {
-      final before = tester.getTopLeft(thumbs.at(i)).dx;
+      // モバイルのモードでは、ページ送りの方法のトグルが、送り方向の手前に入る（3番目が方法、4番目が方向）
+      final thumb = i == 2 ? thumbs.at(3) : thumbs.at(i);
+      final before = tester.getTopLeft(thumb).dx;
       // 各トグルの、未選択の項目をタップする
       final labels = [
         find.text('English'),
@@ -35,11 +37,11 @@ void main() {
       await tester.tap(labels[i]);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 80));
-      final early = tester.getTopLeft(thumbs.at(i)).dx;
+      final early = tester.getTopLeft(thumb).dx;
       await tester.pump(const Duration(milliseconds: 130));
-      final mid = tester.getTopLeft(thumbs.at(i)).dx;
+      final mid = tester.getTopLeft(thumb).dx;
       await tester.pumpAndSettle();
-      final after = tester.getTopLeft(thumbs.at(i)).dx;
+      final after = tester.getTopLeft(thumb).dx;
       expect((early - before) / (after - before), lessThan(0.3));
       expect((mid - before) / (after - before), inInclusiveRange(0.3, 0.7));
     }
