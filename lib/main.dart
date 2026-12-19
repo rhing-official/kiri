@@ -130,6 +130,7 @@ class Strings {
   String get afterShotNote => _en
       ? 'The device ignores page turns unless you wait 7+ seconds after a shot'
       : 'モバイル端末は撮影後 7 秒以上空けないとページ送りが効きません';
+  String get afterTapWait => _en ? 'Wait after tap (sec)' : 'タップ後の待機秒数';
   String get turnByKey => _en ? 'Arrow key' : '矢印キー';
   String get turnByTap => _en ? 'Tap edge' : '端をタップ';
   String get turnLeft => _en ? 'Turn left' : '左送り';
@@ -185,7 +186,30 @@ class SessionSettings {
   int startDelaySec = 3;
   TurnDirection turnDirection = TurnDirection.left; // 日本の書籍は左送りで進む
   TurnMethod turnMethod = TurnMethod.key;
-  int afterShotWaitSec = 8; // iPadは撮影後7秒以上空けないとキーが効かない
+  // 撮影後の待機秒数は、ページ送りの方法ごとに持つ。iPad は撮影後7秒以上空けないと
+  // キーが効かない。端のタップ（BLE マウス）にも、同じ余裕を取る。
+  int afterShotWaitKeySec = 8;
+  int afterShotWaitTapSec = 8;
+
+  // 「端をタップ」の後、次の撮影までの待機秒数。iPad のポインターは、最後の操作から
+  // 数秒、画面に出たままで、次の撮影に写り込む。理想は、ポインターを出さずにタップすること。
+  // だが、BLE マウスは相対移動しか送れず、出た後に消すことも出来ない。ポインタコントロール
+  // の色を「なし」にしても灰色のポインターが写り、自動非表示の秒数も設定で変えられない。
+  // そのため、消えるまで待つ作りにした。結果、タップで送る時は、1枚あたり、矢印キーより長くなる。
+  // 4秒は実測した値ではないので、写り込みが残る、または余る時は、各自で調整する。
+  int afterTapWaitSec = 4;
+
+  // いま選んでいるページ送りの方法の秒数。画面と撮影は、こちらを読み書きする
+  int get afterShotWaitSec => turnMethod == TurnMethod.tap
+      ? afterShotWaitTapSec
+      : afterShotWaitKeySec;
+  set afterShotWaitSec(int v) {
+    if (turnMethod == TurnMethod.tap) {
+      afterShotWaitTapSec = v;
+    } else {
+      afterShotWaitKeySec = v;
+    }
+  }
   String serialPort = '/dev/ttyUSB0';
 
   SessionSettings();
@@ -206,7 +230,13 @@ class SessionSettings {
 
     s.repeat = positive('repeat', 1) ?? s.repeat;
     s.startDelaySec = positive('startDelaySec', 0) ?? s.startDelaySec;
+    // 方法ごとに分ける前の設定は、1つの値だった。選んでいた方法の値として引き継ぐ
     s.afterShotWaitSec = positive('afterShotWaitSec', 0) ?? s.afterShotWaitSec;
+    s.afterShotWaitKeySec =
+        positive('afterShotWaitKeySec', 0) ?? s.afterShotWaitKeySec;
+    s.afterShotWaitTapSec =
+        positive('afterShotWaitTapSec', 0) ?? s.afterShotWaitTapSec;
+    s.afterTapWaitSec = positive('afterTapWaitSec', 0) ?? s.afterTapWaitSec;
     final port = json['serialPort'];
     if (port is String && port.isNotEmpty) s.serialPort = port;
     return s;
@@ -218,7 +248,9 @@ class SessionSettings {
     'startDelaySec': startDelaySec,
     'turnDirection': turnDirection.name,
     'turnMethod': turnMethod.name,
-    'afterShotWaitSec': afterShotWaitSec,
+    'afterShotWaitKeySec': afterShotWaitKeySec,
+    'afterShotWaitTapSec': afterShotWaitTapSec,
+    'afterTapWaitSec': afterTapWaitSec,
     'serialPort': serialPort,
   };
 }
@@ -457,6 +489,7 @@ Future<void> runIpadSequence({
   required TurnDirection turn,
   TurnMethod turnMethod = TurnMethod.key,
   required int afterShotWaitSec,
+  int afterTapWaitSec = 4,
   int startDelaySec = 0,
   required bool Function() isCancelled,
   void Function(int index)? onShot,
@@ -483,9 +516,12 @@ Future<void> runIpadSequence({
       return;
     }
 
-    await esp.send(turnMethod == TurnMethod.tap ? 'tap${turn.name}' : turn.name);
+    final byTap = turnMethod == TurnMethod.tap;
+    await esp.send(byTap ? 'tap${turn.name}' : turn.name);
     if (!await _sleepCancellable(
-      const Duration(milliseconds: _ipadAfterTurnMs),
+      byTap
+          ? Duration(seconds: afterTapWaitSec)
+          : const Duration(milliseconds: _ipadAfterTurnMs),
       isCancelled,
     )) {
       return;
@@ -558,6 +594,7 @@ class SessionController extends ChangeNotifier {
           turn: s.turnDirection,
           turnMethod: s.turnMethod,
           afterShotWaitSec: s.afterShotWaitSec,
+          afterTapWaitSec: s.afterTapWaitSec,
           startDelaySec: s.startDelaySec,
           isCancelled: () => cancelRequested,
           onShot: onShot,
@@ -1264,6 +1301,18 @@ class _SessionView extends StatelessWidget {
                                 ? null
                                 : (v) => _update(() => _s.turnMethod = v),
                           ),
+                          const SizedBox(height: 8),
+                          // 端をタップの時だけ使う値。矢印キーの間は、薄くして、押せない。
+                          // 出し入れすると、設定の部分の高さが変わって縮尺が動くので、常に出す
+                          _NumberStepper(
+                            label: t.afterTapWait,
+                            bleedKey: t.language,
+                            value: _s.afterTapWaitSec,
+                            enabled:
+                                !running && _s.turnMethod == TurnMethod.tap,
+                            onChanged: (v) =>
+                                _update(() => _s.afterTapWaitSec = v),
+                          ),
                         ],
                       ),
                     ),
@@ -1792,6 +1841,15 @@ Future<List<String>> listSerialPorts() async {
   }
 }
 
+// 直近に読んだポートの一覧。SlideReveal は、隠れている間、中身を作らないので、モードを
+// 切り替えるたびに、_PortPicker は作り直される。一覧が空から始まると、読み込みが終わる
+// までの間、選択中のポートに「未接続」の印が一瞬だけ付くので、前回の一覧から始める。
+// 一度も読んでいない間は null で、印を付けない。
+List<String>? _lastSerialPorts;
+
+@visibleForTesting
+void debugSetLastSerialPorts(List<String>? ports) => _lastSerialPorts = ports;
+
 class _PortPicker extends StatefulWidget {
   final String label;
   final String missingLabel;
@@ -1813,7 +1871,7 @@ class _PortPicker extends StatefulWidget {
 }
 
 class _PortPickerState extends State<_PortPicker> {
-  List<String> _ports = [];
+  List<String>? _ports = _lastSerialPorts;
   final _fieldKey = GlobalKey();
   final _menu = MenuController();
   // 開いた一覧の幅と位置。開く時に、枠と押した場所を画面上の座標で測って決める。
@@ -1829,6 +1887,7 @@ class _PortPickerState extends State<_PortPicker> {
 
   Future<void> _refresh() async {
     final ports = await listSerialPorts();
+    _lastSerialPorts = ports;
     if (mounted) setState(() => _ports = ports);
   }
 
@@ -1839,16 +1898,25 @@ class _PortPickerState extends State<_PortPicker> {
     bool check = false,
     bool expand = false,
   }) {
-    final missing = !_ports.contains(port);
-    return Row(
-      mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+    final missing = _ports != null && !_ports!.contains(port);
+    // 開いた一覧の幅は、画面上の寸法で測る。設定の部分が縮小されると、一覧も狭くなるが、
+    // 文字は縮まないので、一覧の行だけは、ポート名が縮んで、溢れを防ぐ。
+    // Flexible と Spacer を並べると、空きを半分ずつ分け合い、名前が必要以上に切れるので、
+    // 名前と印の組を Expanded に入れ、右端の選択中の印だけを、その外に置く
+    final name = Row(
+      mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          port,
-          style: TextStyle(
-            fontSize: 14,
-            color: selected || check ? Colors.white : Colors.white70,
-            fontFeatures: const [FontFeature.tabularFigures()],
+        Flexible(
+          child: Text(
+            port,
+            maxLines: 1,
+            softWrap: false,
+            overflow: expand ? TextOverflow.ellipsis : TextOverflow.visible,
+            style: TextStyle(
+              fontSize: 14,
+              color: selected || check ? Colors.white : Colors.white70,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
           ),
         ),
         if (missing) ...[
@@ -1858,11 +1926,18 @@ class _PortPickerState extends State<_PortPicker> {
             style: const TextStyle(fontSize: 12, color: Color(0xFFB88A5A)),
           ),
         ],
-        // 選択中の印は、場所だけ、全ての行で確保する。印の分だけ、一覧の行が、ボタンより広くなって溢れるのを防ぐ
-        expand ? const Spacer() : const SizedBox(width: 12),
-        check
-            ? const Icon(Icons.check, size: 16, color: Color(0xFF8FBF8F))
-            : const SizedBox(width: 16),
+      ],
+    );
+    // 選択中の印は、場所だけ、全ての行で確保する。印の分だけ、一覧の行が、ボタンより広くなって溢れるのを防ぐ
+    final mark = check
+        ? const Icon(Icons.check, size: 16, color: Color(0xFF8FBF8F))
+        : const SizedBox(width: 16);
+    return Row(
+      mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+      children: [
+        if (expand) Expanded(child: name) else name,
+        if (!expand) const SizedBox(width: 12),
+        mark,
       ],
     );
   }
@@ -1873,7 +1948,7 @@ class _PortPickerState extends State<_PortPicker> {
   @override
   Widget build(BuildContext context) {
     // 保存済みの値が、いま接続されていなくても選択肢に残す
-    final items = {..._ports, widget.value}.toList()..sort();
+    final items = {...?_ports, widget.value}.toList()..sort();
     return Opacity(
       opacity: widget.enabled ? 1.0 : 0.4,
       child: Row(

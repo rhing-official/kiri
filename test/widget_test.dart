@@ -31,6 +31,35 @@ void main() {
     );
   });
 
+  test('撮影後の待機秒数は、ページ送りの方法ごとに持ち、保存して読み戻せる', () {
+    final d = SessionSettings();
+    expect(d.turnMethod, TurnMethod.key);
+    expect(d.afterShotWaitSec, 8);
+    expect(d.afterShotWaitTapSec, 8);
+
+    final s = SessionSettings()..afterShotWaitSec = 9; // キーの値
+    s.turnMethod = TurnMethod.tap;
+    expect(s.afterShotWaitSec, 8, reason: '端をタップの値は、別');
+    s.afterShotWaitSec = 12;
+    s.turnMethod = TurnMethod.key;
+    expect(s.afterShotWaitSec, 9);
+
+    expect(s.afterTapWaitSec, 4);
+    s.afterTapWaitSec = 6;
+    final r = SessionSettings.fromJson(s.toJson());
+    expect(r.afterTapWaitSec, 6);
+    expect(r.afterShotWaitKeySec, 9);
+    expect(r.afterShotWaitTapSec, 12);
+
+    // 方法ごとに分ける前の設定は、選んでいた方法の値として引き継ぐ
+    final old = SessionSettings.fromJson({
+      'turnMethod': 'tap',
+      'afterShotWaitSec': 11,
+    });
+    expect(old.afterShotWaitTapSec, 11);
+    expect(old.afterShotWaitKeySec, 8);
+  });
+
   test('旧形式の設定は、1つ目のタブとして引き継がれる', () async {
     Settings.fileOverride!.writeAsStringSync(
       jsonEncode({
@@ -400,5 +429,71 @@ void main() {
     // 開いた一覧で、選択中の行にだけ、チェックが出る。他の行は、同じ幅の空きを確保する
     expect(find.byIcon(Icons.check), findsOneWidget);
     expect(tester.takeException(), isNull, reason: '一覧の行が溢れない');
+  });
+
+  testWidgets('モードの切り替えで作り直されても、接続中のポートに「未接続」が一瞬も付かない', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(900, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    addTearDown(() => debugSetLastSerialPorts(null));
+    Settings make() => Settings()
+      ..language = AppLanguage.ja
+      ..tabs = [
+        SessionSettings()
+          ..mode = CaptureMode.ipad
+          ..serialPort = '/dev/ttyUSB9',
+      ];
+
+    // 前回の一覧に、接続中のポートが有る。作り直した直後の最初の1コマで、印が出ない
+    debugSetLastSerialPorts(['/dev/ttyUSB9']);
+    await tester.pumpWidget(KiriApp(settings: make()));
+    expect(find.byIcon(Icons.usb), findsOneWidget);
+    expect(find.text('未接続'), findsNothing);
+
+    // 一度も一覧を読んでいない間も、印は付けない
+    await tester.pumpWidget(const SizedBox());
+    debugSetLastSerialPorts(null);
+    await tester.pumpWidget(KiriApp(settings: make()));
+    expect(find.byIcon(Icons.usb), findsOneWidget);
+    expect(find.text('未接続'), findsNothing);
+    await tester.runAsync(
+      () => Future.delayed(const Duration(milliseconds: 200)),
+    );
+  });
+
+  testWidgets('ページ送りの方法を切り替えると、撮影後の待機秒数の欄が、その方法の値になる', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(900, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final settings = Settings()
+      ..language = AppLanguage.ja
+      ..tabs = [
+        SessionSettings()
+          ..mode = CaptureMode.ipad
+          ..afterShotWaitKeySec = 8
+          ..afterShotWaitTapSec = 5,
+      ];
+    await tester.pumpWidget(KiriApp(settings: settings));
+    await tester.pump();
+    String waitField() => tester
+        .widgetList<TextField>(find.byType(TextField))
+        .elementAt(2)
+        .controller!
+        .text;
+    expect(waitField(), '8');
+    await tester.tap(find.text('端をタップ'));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(waitField(), '5');
+    await tester.tap(find.text('矢印キー'));
+    for (var i = 0; i < 20; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(waitField(), '8');
   });
 }
